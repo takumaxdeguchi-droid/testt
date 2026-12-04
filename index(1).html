@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f7fb">
+  <title>みんなのチャット</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: #172033;
+      background: #f5f7fb;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    button, input, textarea { font: inherit; }
+    button {
+      border: 0;
+      border-radius: 8px;
+      padding: .7rem 1rem;
+      color: #fff;
+      background: #3156c9;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: #2445aa; }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+    input, textarea {
+      width: 100%;
+      border: 1px solid #c8cfdd;
+      border-radius: 8px;
+      padding: .7rem .8rem;
+      color: inherit;
+      background: #fff;
+    }
+    textarea { min-height: 76px; resize: vertical; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      padding: .85rem 1rem;
+      border-bottom: 1px solid #dfe4ed;
+      background: #fff;
+    }
+    h1 { margin: 0; font-size: 1.15rem; }
+    main { width: min(100% - 1.5rem, 760px); margin: 1.25rem auto; }
+    .card {
+      margin-bottom: 1rem;
+      padding: 1rem;
+      border: 1px solid #dfe4ed;
+      border-radius: 12px;
+      background: #fff;
+    }
+    .card h2 { margin: 0 0 .75rem; font-size: 1rem; }
+    .muted { color: #5f687b; font-size: .9rem; }
+    .status { font-size: .85rem; color: #5f687b; }
+    .status[data-state="connected"] { color: #167347; }
+    .status[data-state="error"] { color: #a51d35; }
+    .name-form, .message-form { display: grid; gap: .6rem; }
+    .name-form { grid-template-columns: 1fr auto; }
+    .message-form button { justify-self: end; min-width: 7rem; }
+    .chatlog {
+      display: flex;
+      flex-direction: column;
+      gap: .55rem;
+      height: min(55vh, 520px);
+      min-height: 230px;
+      overflow-y: auto;
+      padding: .75rem;
+      border: 1px solid #e4e8f0;
+      border-radius: 9px;
+      background: #f8f9fc;
+      overflow-wrap: anywhere;
+    }
+    .message {
+      max-width: 92%;
+      align-self: flex-start;
+      padding: .55rem .7rem;
+      border-radius: 9px;
+      background: #fff;
+      box-shadow: 0 1px 2px #17203312;
+    }
+    .message.mine { align-self: flex-end; background: #eaf0ff; }
+    .message-head {
+      display: flex;
+      align-items: baseline;
+      gap: .55rem;
+      margin-bottom: .15rem;
+    }
+    .message-name { font-size: .86rem; font-weight: 700; }
+    .message-time { color: #6b7485; font-size: .72rem; }
+    .message-text { white-space: pre-wrap; line-height: 1.45; }
+    #error {
+      display: none;
+      margin: .75rem 0 0;
+      padding: .7rem;
+      border-radius: 8px;
+      color: #a51d35;
+      background: #fff0f1;
+      overflow-wrap: anywhere;
+    }
+    @media (max-width: 520px) {
+      header { align-items: flex-start; }
+      main { width: min(100% - 1rem, 760px); margin-top: .65rem; }
+      .card { padding: .8rem; }
+      .name-form { grid-template-columns: 1fr; }
+      .name-form button { justify-self: end; }
+      .chatlog { height: 50vh; }
+      button { min-height: 44px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>みんなのチャット</h1>
+    <span id="connection" class="status" data-state="connecting">接続しています…</span>
+  </header>
+  <main>
+    <section class="card" aria-labelledby="nameHeading">
+      <h2 id="nameHeading">表示名</h2>
+      <form id="nameForm" class="name-form">
+        <input id="displayName" maxlength="20" autocomplete="nickname" placeholder="チャットで使う名前" required>
+        <button type="submit">名前を保存</button>
+      </form>
+      <p class="muted">同じチャットにいる全員へメッセージが表示されます。</p>
+    </section>
+
+    <section class="card" aria-labelledby="chatHeading">
+      <h2 id="chatHeading">全体チャット <span class="muted">（最新100件）</span></h2>
+      <div id="chatlog" class="chatlog" role="log" aria-live="polite" aria-relevant="additions"></div>
+      <form id="messageForm" class="message-form" style="margin-top:.75rem">
+        <textarea id="messageText" maxlength="300" placeholder="メッセージを書く…" required></textarea>
+        <button id="sendButton" type="submit" disabled>送信</button>
+      </form>
+      <p id="error" role="alert"></p>
+    </section>
+  </main>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import {
+      getAuth,
+      setPersistence,
+      browserSessionPersistence,
+      signInAnonymously
+    } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+    import {
+      getDatabase,
+      ref,
+      push,
+      set,
+      query,
+      limitToLast,
+      onValue
+    } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+    // Firebase Console > Project settings > Your apps の設定を使っています。
+    const firebaseConfig = {
+      apiKey: "AIzaSyAqt5PQhXLhwHLPl1Iml1ga9JwmZAYNmcg",
+      authDomain: "test-9527d.firebaseapp.com",
+      databaseURL: "https://test-9527d-default-rtdb.firebaseio.com",
+      projectId: "test-9527d",
+      storageBucket: "test-9527d.firebasestorage.app",
+      messagingSenderId: "721477197196",
+      appId: "1:721477197196:web:bbd0c14c278b805e8f8aa9",
+      measurementId: "G-7HKK9403R2"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getDatabase(app);
+    const connection = document.querySelector("#connection");
+    const chatlog = document.querySelector("#chatlog");
+    const nameInput = document.querySelector("#displayName");
+    const messageInput = document.querySelector("#messageText");
+    const sendButton = document.querySelector("#sendButton");
+    const errorBox = document.querySelector("#error");
+    const messagesQuery = query(ref(db, "lobbyChat/messages"), limitToLast(100));
+    let userId = "";
+    let displayName = "";
+    let messages = [];
+
+    const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, char => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;"
+    })[char]);
+
+    function showError(error) {
+      console.error(error);
+      errorBox.textContent = `処理に失敗しました: ${error?.message || "通信エラー"}。接続とFirebaseの設定を確認してください。`;
+      errorBox.style.display = "block";
+    }
+
+    function setConnection(text, state) {
+      connection.textContent = text;
+      connection.dataset.state = state;
+    }
+
+    function formatTime(timestamp) {
+      if (!Number.isFinite(timestamp)) return "";
+      return new Intl.DateTimeFormat("ja-JP", {
+        hour: "2-digit",
+        minute: "2-digit"
+      }).format(new Date(timestamp));
+    }
+
+    function renderMessages() {
+      const wasNearBottom = chatlog.scrollHeight - chatlog.scrollTop - chatlog.clientHeight < 80;
+      chatlog.innerHTML = messages.map(message => {
+        const mine = message.uid === userId;
+        return `<article class="message${mine ? " mine" : ""}">
+          <div class="message-head">
+            <span class="message-name">${escapeHtml(message.name || "参加者")}</span>
+            <time class="message-time">${escapeHtml(formatTime(message.createdAt))}</time>
+          </div>
+          <div class="message-text">${escapeHtml(message.text)}</div>
+        </article>`;
+      }).join("");
+      if (wasNearBottom || messages.length <= 1) chatlog.scrollTop = chatlog.scrollHeight;
+    }
+
+    function listenForMessages() {
+      onValue(messagesQuery, snapshot => {
+        messages = Object.entries(snapshot.val() || {})
+          .map(([id, message]) => ({ id, ...message }))
+          .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+        renderMessages();
+      }, showError);
+    }
+
+    document.querySelector("#nameForm").addEventListener("submit", event => {
+      event.preventDefault();
+      displayName = nameInput.value.trim().slice(0, 20);
+      if (!displayName) {
+        nameInput.focus();
+        return;
+      }
+      try {
+        localStorage.setItem("chat-display-name", displayName);
+      } catch (error) {
+        console.warn("Could not save display name in browser storage.", error);
+      }
+      nameInput.value = displayName;
+      messageInput.focus();
+    });
+
+    document.querySelector("#messageForm").addEventListener("submit", async event => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const text = messageInput.value.trim().slice(0, 300);
+      displayName = nameInput.value.trim().slice(0, 20);
+      if (!userId) return showError(new Error("Firebaseに接続するまで送信できません。"));
+      if (!displayName) {
+        nameInput.focus();
+        return showError(new Error("先に表示名を入力してください。"));
+      }
+      if (!text) {
+        messageInput.focus();
+        return;
+      }
+
+      sendButton.disabled = true;
+      errorBox.style.display = "none";
+      try {
+        localStorage.setItem("chat-display-name", displayName);
+      } catch (error) {
+        console.warn("Could not save display name in browser storage.", error);
+      }
+      try {
+        await set(push(ref(db, "lobbyChat/messages")), {
+          uid: userId,
+          name: displayName,
+          text,
+          createdAt: Date.now()
+        });
+        form.reset();
+        messageInput.focus();
+      } catch (error) {
+        showError(error);
+      } finally {
+        sendButton.disabled = !userId;
+      }
+    });
+
+    try {
+      nameInput.value = localStorage.getItem("chat-display-name") || "";
+    } catch (error) {
+      console.warn("Could not read the saved display name.", error);
+    }
+
+    try {
+      await setPersistence(auth, browserSessionPersistence);
+      const credential = await signInAnonymously(auth);
+      userId = credential.user.uid;
+      sendButton.disabled = false;
+      setConnection("Firebaseに接続しました", "connected");
+      listenForMessages();
+      onValue(ref(db, ".info/connected"), snapshot => {
+        const connected = snapshot.val() === true;
+        setConnection(connected ? "オンライン" : "再接続しています…", connected ? "connected" : "connecting");
+        sendButton.disabled = !connected;
+      }, showError);
+    } catch (error) {
+      setConnection("Firebaseに接続できません", "error");
+      showError(error);
+    }
+  </script>
+</body>
+</html>
